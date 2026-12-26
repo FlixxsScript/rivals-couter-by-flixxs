@@ -1,0 +1,1175 @@
+-- Flixxs Counter 1.31 | Lua | Solara Compatible
+-- TP+Sniper Auto-Max: raycast vers le haut, TP colle au plafond max
+
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local Workspace = game:GetService("Workspace")
+local UserInputService = game:GetService("UserInputService")
+local CoreGui = game:GetService("CoreGui")
+local ContextActionService = game:GetService("ContextActionService")
+local LocalPlayer = Players.LocalPlayer
+local Lighting = game:GetService("Lighting")
+local VirtualUser = game:GetService("VirtualUser")
+
+local HAS_DRAWING = pcall(function() return Drawing.new("Square") end)
+
+local CONFIG = {
+    esp_enabled = true,
+    esp_box_color = Color3.fromRGB(255, 255, 255),
+    esp_tracer_color = Color3.fromRGB(255, 255, 255),
+    esp_fill = true,
+    esp_show_name = true,
+    esp_show_dist = true,
+    esp_show_health = true,
+    esp_snaplines = true,
+    max_dist = 500,
+
+    legit_aim_enabled = true,
+    legit_aim_smooth = 0.5,
+
+    silent_aim_enabled = false,
+    aim_key = Enum.UserInputType.MouseButton2,
+    aim_fov = 150,
+    aim_part = "Head",
+
+    fly_enabled = false,
+    fly_speed = 50,
+    fly_spin = false,
+    noclip_enabled = false,
+
+    rtx_enabled = false,
+    custom_sky_enabled = false,
+    sky_theme = "Nuit",
+    weather_enabled = false,
+    weather_intensity = 1,
+
+    material_textures_enabled = false,
+    texture_pack = "Minecraft",
+    crosshair_enabled = false,
+    crosshair_speed = 3,
+    crosshair_thickness = 2,
+
+    rage_enabled = false,
+    rage_distance = 2.0,
+    rage_height_offset = 0.0,
+    rage_spam_delay = 0.05,
+    rage_target_mode = "Nearest",
+    rage_spam_keys = true,
+    rage_auto_reacquire = true,
+    rage_tp_threshold = 1.5,
+    rage_self_face = true,
+    rage_camera_lock = true,
+    rage_cam_height = 4.0,
+    rage_cam_back = 8.0,
+
+    -- TP+SNIPER
+    tps_enabled = false,
+    tps_tp_on_spawn = true,
+    tps_auto_max_height = true,     -- NOUVEAU: detecte et se colle au plafond
+    tps_max_ray_dist = 2000,        -- distance max du raycast vers le haut
+    tps_ceiling_offset = 5.0,       -- marge sous le plafond
+    tps_fallback_height = 250,      -- si aucun plafond detecte
+    tps_air_radius = 200,
+    tps_air_center = Vector3.zero,
+    tps_auto_equip = true,
+    tps_sniper_keywords = {"sniper", "awp", "railgun", "intervention", "barrett", "hunting rifle", "mosin", "dragunov"},
+    tps_auto_shoot = true,
+    tps_shoot_delay = 0.15,
+    tps_aim_fov = 800,
+    tps_head_offset = Vector3.new(0, 0.5, 0),
+    tps_target_mode = "Nearest",
+    tps_predict = true,
+    tps_predict_lead = 0.1,
+    tps_hold_air = true,
+    tps_recheck_delay = 0.5
+}
+
+local color_map = {
+    ["Blanc"] = Color3.fromRGB(255, 255, 255),
+    ["Rouge"] = Color3.fromRGB(255, 0, 0),
+    ["Orange"] = Color3.fromRGB(255, 165, 0),
+    ["Noir"] = Color3.fromRGB(0, 0, 0),
+    ["Vert"] = Color3.fromRGB(0, 255, 0)
+}
+
+-- GUI
+local screen_gui = Instance.new("ScreenGui")
+screen_gui.Name = "FlixxsCounter_UI"
+screen_gui.ResetOnSpawn = false
+screen_gui.IgnoreGuiInset = true
+screen_gui.DisplayOrder = 100
+pcall(function() screen_gui.Parent = CoreGui end)
+if not screen_gui.Parent then screen_gui.Parent = LocalPlayer:WaitForChild("PlayerGui") end
+
+local snow_gui = Instance.new("ScreenGui")
+snow_gui.Name = "SnowOverlay"
+snow_gui.ResetOnSpawn = false
+snow_gui.IgnoreGuiInset = true
+snow_gui.DisplayOrder = 99
+snow_gui.Enabled = false
+pcall(function() snow_gui.Parent = CoreGui end)
+if not snow_gui.Parent then snow_gui.Parent = LocalPlayer:WaitForChild("PlayerGui") end
+
+local snowflakes = {}
+local function spawn_snowflakes(count)
+    for i = 1, count do
+        local f = Instance.new("Frame")
+        local size = math.random(4, 8)
+        f.Size = UDim2.new(0, size, 0, size)
+        f.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+        f.BackgroundTransparency = math.random(20, 60) / 100
+        f.BorderSizePixel = 0
+        f.Position = UDim2.new(math.random(), 0, -0.1, 0)
+        f.Parent = snow_gui
+        local c = Instance.new("UICorner"); c.CornerRadius = UDim.new(1, 0); c.Parent = f
+        table.insert(snowflakes, {obj = f, speed = math.random(15, 40) / 1000, drift = math.random(-5, 5) / 1000, sway = math.random() * 2 * math.pi})
+    end
+end
+local function clear_snowflakes()
+    for _, f in ipairs(snowflakes) do f.obj:Destroy() end
+    table.clear(snowflakes)
+end
+
+local main_frame = Instance.new("ImageLabel")
+main_frame.Size = UDim2.new(0, 650, 0, 500)
+main_frame.Position = UDim2.new(0.5, -325, 0.5, -250)
+main_frame.BackgroundColor3 = Color3.fromRGB(15, 15, 15)
+main_frame.BorderSizePixel = 0
+main_frame.Image = "rbxassetid://80342858453163"
+main_frame.ScaleType = Enum.ScaleType.Stretch
+main_frame.ImageTransparency = 0.1
+main_frame.Parent = screen_gui
+main_frame.Active = true
+
+local dragging, dragStart, startPos
+main_frame.InputBegan:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+        dragging = true; dragStart = input.Position; startPos = main_frame.Position
+    end
+end)
+UserInputService.InputChanged:Connect(function(input)
+    if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+        local d = input.Position - dragStart
+        main_frame.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X, startPos.Y.Scale, startPos.Y.Offset + d.Y)
+    end
+end)
+UserInputService.InputEnded:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then dragging = false end
+end)
+
+local ui_corner = Instance.new("UICorner"); ui_corner.CornerRadius = UDim.new(0, 8); ui_corner.Parent = main_frame
+local ui_stroke = Instance.new("UIStroke"); ui_stroke.Color = Color3.fromRGB(50, 50, 50); ui_stroke.Thickness = 1.5; ui_stroke.Parent = main_frame
+
+local sidebar = Instance.new("Frame")
+sidebar.Size = UDim2.new(0, 180, 1, 0)
+sidebar.BackgroundColor3 = Color3.fromRGB(20, 20, 20)
+sidebar.BackgroundTransparency = 0.2
+sidebar.BorderSizePixel = 0
+sidebar.Parent = main_frame
+local sc = Instance.new("UICorner"); sc.CornerRadius = UDim.new(0, 8); sc.Parent = sidebar
+
+local header_frame = Instance.new("Frame")
+header_frame.Size = UDim2.new(0, 180, 0, 70)
+header_frame.BackgroundColor3 = Color3.fromRGB(25, 25, 25)
+header_frame.BackgroundTransparency = 0.4
+header_frame.Parent = sidebar
+local hc = Instance.new("UICorner"); hc.CornerRadius = UDim.new(0, 8); hc.Parent = header_frame
+
+local logo_bg = Instance.new("Frame")
+logo_bg.Size = UDim2.new(0, 40, 0, 40)
+logo_bg.Position = UDim2.new(0, 15, 0.5, -20)
+logo_bg.BackgroundColor3 = Color3.fromRGB(0, 0, 0)
+logo_bg.Parent = header_frame
+local lc = Instance.new("UICorner"); lc.CornerRadius = UDim.new(0, 6); lc.Parent = logo_bg
+
+local logo_image = Instance.new("ImageLabel")
+logo_image.Size = UDim2.new(0.9, 0, 0.9, 0)
+logo_image.Position = UDim2.new(0.05, 0, 0.05, 0)
+logo_image.BackgroundTransparency = 1
+logo_image.Image = "rbxassetid://117518054032008"
+logo_image.ScaleType = Enum.ScaleType.Fit
+logo_image.Parent = logo_bg
+
+local header_text_frame = Instance.new("Frame")
+header_text_frame.Size = UDim2.new(1, -70, 1, 0)
+header_text_frame.Position = UDim2.new(0, 65, 0, 0)
+header_text_frame.BackgroundTransparency = 1
+header_text_frame.Parent = header_frame
+
+local title = Instance.new("TextLabel")
+title.Size = UDim2.new(1, 0, 0, 30); title.Position = UDim2.new(0, 0, 0, 10)
+title.BackgroundTransparency = 1; title.Text = "Flixxs"
+title.TextColor3 = Color3.fromRGB(255, 255, 255); title.TextSize = 18
+title.Font = Enum.Font.GothamBold; title.TextXAlignment = Enum.TextXAlignment.Left
+title.Parent = header_text_frame
+
+local subtitle = Instance.new("TextLabel")
+subtitle.Size = UDim2.new(1, 0, 0, 15); subtitle.Position = UDim2.new(0, 0, 0, 30)
+subtitle.BackgroundTransparency = 1; subtitle.Text = "Counter 1.31"
+subtitle.TextColor3 = Color3.fromRGB(180, 180, 180); subtitle.TextSize = 12
+subtitle.Font = Enum.Font.Gotham; subtitle.TextXAlignment = Enum.TextXAlignment.Left
+subtitle.Parent = header_text_frame
+
+local nav_frame = Instance.new("ScrollingFrame")
+nav_frame.Size = UDim2.new(1, -10, 1, -90)
+nav_frame.Position = UDim2.new(0, 5, 0, 80)
+nav_frame.BackgroundTransparency = 1; nav_frame.BorderSizePixel = 0; nav_frame.ScrollBarThickness = 2
+nav_frame.Parent = sidebar
+local nl = Instance.new("UIListLayout"); nl.Padding = UDim.new(0, 5); nl.SortOrder = Enum.SortOrder.LayoutOrder; nl.Parent = nav_frame
+
+local content_frame = Instance.new("Frame")
+content_frame.Size = UDim2.new(1, -190, 1, -20)
+content_frame.Position = UDim2.new(0, 180, 0, 10)
+content_frame.BackgroundTransparency = 1
+content_frame.Parent = main_frame
+
+local pages = {}
+local tab_buttons = {}
+
+local function create_tab(name, layout_order)
+    local btn = Instance.new("TextButton")
+    btn.Size = UDim2.new(1, 0, 0, 35); btn.BackgroundColor3 = Color3.fromRGB(30, 30, 30)
+    btn.BackgroundTransparency = 0.5; btn.Text = "  " .. name
+    btn.TextColor3 = Color3.fromRGB(150, 150, 150); btn.TextSize = 14
+    btn.Font = Enum.Font.GothamMedium; btn.TextXAlignment = Enum.TextXAlignment.Left
+    btn.LayoutOrder = layout_order; btn.Parent = nav_frame
+    local b = Instance.new("UICorner"); b.CornerRadius = UDim.new(0, 6); b.Parent = btn
+    local page = Instance.new("ScrollingFrame")
+    page.Size = UDim2.new(1, 0, 1, 0); page.BackgroundTransparency = 1
+    page.BorderSizePixel = 0; page.ScrollBarThickness = 2; page.Visible = false
+    page.Parent = content_frame
+    local pl = Instance.new("UIListLayout"); pl.Padding = UDim.new(0, 10); pl.SortOrder = Enum.SortOrder.LayoutOrder; pl.Parent = page
+    pages[name] = page; tab_buttons[name] = btn
+    btn.MouseButton1Click:Connect(function()
+        for n, p in pairs(pages) do p.Visible = (n == name) end
+        for _, bb in ipairs(nav_frame:GetChildren()) do
+            if bb:IsA("TextButton") then
+                bb.TextColor3 = (bb.Text:gsub("  ", "") == name) and Color3.fromRGB(255, 255, 255) or Color3.fromRGB(150, 150, 150)
+                bb.BackgroundColor3 = (bb.Text:gsub("  ", "") == name) and Color3.fromRGB(40, 40, 40) or Color3.fromRGB(30, 30, 30)
+            end
+        end
+    end)
+    return page
+end
+
+local function create_toggle(parent, text, desc, default, callback)
+    local f = Instance.new("Frame")
+    f.Size = UDim2.new(1, -10, 0, 55); f.BackgroundColor3 = Color3.fromRGB(30, 30, 30)
+    f.BackgroundTransparency = 0.4; f.Parent = parent
+    local c = Instance.new("UICorner"); c.CornerRadius = UDim.new(0, 6); c.Parent = f
+    local t = Instance.new("TextLabel")
+    t.Size = UDim2.new(1, -90, 0, 25); t.Position = UDim2.new(0, 15, 0, 5)
+    t.BackgroundTransparency = 1; t.Text = text
+    t.TextColor3 = Color3.fromRGB(255, 255, 255); t.TextSize = 16
+    t.Font = Enum.Font.GothamMedium; t.TextXAlignment = Enum.TextXAlignment.Left; t.Parent = f
+    local d = Instance.new("TextLabel")
+    d.Size = UDim2.new(1, -90, 0, 15); d.Position = UDim2.new(0, 15, 0, 28)
+    d.BackgroundTransparency = 1; d.Text = desc
+    d.TextColor3 = Color3.fromRGB(150, 150, 150); d.TextSize = 12
+    d.Font = Enum.Font.Gotham; d.TextXAlignment = Enum.TextXAlignment.Left; d.Parent = f
+    local tg = Instance.new("TextButton")
+    tg.Size = UDim2.new(0, 46, 0, 22); tg.Position = UDim2.new(1, -60, 0.5, -11)
+    tg.BackgroundColor3 = default and Color3.fromRGB(255, 255, 255) or Color3.fromRGB(80, 80, 80)
+    tg.Text = ""; tg.Parent = f
+    local tcc = Instance.new("UICorner"); tcc.CornerRadius = UDim.new(1, 0); tcc.Parent = tg
+    local circle = Instance.new("Frame")
+    circle.Size = UDim2.new(0, 18, 0, 18)
+    circle.Position = default and UDim2.new(1, -20, 0, 2) or UDim2.new(0, 2, 0, 2)
+    circle.BackgroundColor3 = default and Color3.fromRGB(0, 0, 0) or Color3.fromRGB(40, 40, 40)
+    circle.Parent = tg
+    local cc = Instance.new("UICorner"); cc.CornerRadius = UDim.new(1, 0); cc.Parent = circle
+    local state = default
+    tg.MouseButton1Click:Connect(function()
+        state = not state
+        tg.BackgroundColor3 = state and Color3.fromRGB(255, 255, 255) or Color3.fromRGB(80, 80, 80)
+        circle.BackgroundColor3 = state and Color3.fromRGB(0, 0, 0) or Color3.fromRGB(40, 40, 40)
+        circle:TweenPosition(state and UDim2.new(1, -20, 0, 2) or UDim2.new(0, 2, 0, 2), Enum.EasingDirection.Out, Enum.EasingStyle.Quad, 0.15, true)
+        if callback then callback(state) end
+    end)
+end
+
+local function create_dropdown(parent, text, desc, options, default, callback)
+    local f = Instance.new("Frame")
+    f.Size = UDim2.new(1, -10, 0, 55); f.BackgroundColor3 = Color3.fromRGB(30, 30, 30)
+    f.BackgroundTransparency = 0.4; f.Parent = parent
+    local c = Instance.new("UICorner"); c.CornerRadius = UDim.new(0, 6); c.Parent = f
+    local t = Instance.new("TextLabel")
+    t.Size = UDim2.new(1, -120, 0, 25); t.Position = UDim2.new(0, 15, 0, 5)
+    t.BackgroundTransparency = 1; t.Text = text
+    t.TextColor3 = Color3.fromRGB(255, 255, 255); t.TextSize = 16
+    t.Font = Enum.Font.GothamMedium; t.TextXAlignment = Enum.TextXAlignment.Left; t.Parent = f
+    local d = Instance.new("TextLabel")
+    d.Size = UDim2.new(1, -120, 0, 15); d.Position = UDim2.new(0, 15, 0, 28)
+    d.BackgroundTransparency = 1; d.Text = desc
+    d.TextColor3 = Color3.fromRGB(150, 150, 150); d.TextSize = 12
+    d.Font = Enum.Font.Gotham; d.TextXAlignment = Enum.TextXAlignment.Left; d.Parent = f
+    local cb = Instance.new("TextButton")
+    cb.Size = UDim2.new(0, 100, 0, 30); cb.Position = UDim2.new(1, -115, 0.5, -15)
+    cb.BackgroundColor3 = Color3.fromRGB(20, 20, 20); cb.Text = default
+    cb.TextColor3 = Color3.fromRGB(255, 255, 255); cb.TextSize = 14
+    cb.Font = Enum.Font.Gotham; cb.Parent = f
+    local cbc = Instance.new("UICorner"); cbc.CornerRadius = UDim.new(0, 4); cbc.Parent = cb
+    local dl = Instance.new("Frame")
+    dl.Size = UDim2.new(0, 100, 0, #options * 25)
+    dl.Position = UDim2.new(1, -115, 1, 5)
+    dl.BackgroundColor3 = Color3.fromRGB(20, 20, 20); dl.BorderSizePixel = 0
+    dl.Visible = false; dl.ZIndex = 10; dl.Parent = f
+    local ds = Instance.new("UIStroke"); ds.Color = Color3.fromRGB(60, 60, 60); ds.ApplyStrokeMode = Enum.ApplyStrokeMode.Border; ds.Parent = dl
+    local ll = Instance.new("UIListLayout"); ll.Parent = dl
+    for _, opt in ipairs(options) do
+        local ob = Instance.new("TextButton")
+        ob.Size = UDim2.new(1, 0, 0, 25); ob.BackgroundTransparency = 1
+        ob.Text = opt; ob.TextColor3 = Color3.fromRGB(200, 200, 200)
+        ob.TextSize = 13; ob.Font = Enum.Font.Gotham; ob.ZIndex = 11; ob.Parent = dl
+        ob.MouseEnter:Connect(function() ob.TextColor3 = Color3.fromRGB(255, 255, 255) end)
+        ob.MouseLeave:Connect(function() ob.TextColor3 = Color3.fromRGB(200, 200, 200) end)
+        ob.MouseButton1Click:Connect(function()
+            cb.Text = opt; dl.Visible = false
+            if callback then callback(opt) end
+        end)
+    end
+    cb.MouseButton1Click:Connect(function() dl.Visible = not dl.Visible end)
+end
+
+local function create_slider(parent, text, desc, min, max, default, callback)
+    local f = Instance.new("Frame")
+    f.Size = UDim2.new(1, -10, 0, 55); f.BackgroundColor3 = Color3.fromRGB(30, 30, 30)
+    f.BackgroundTransparency = 0.4; f.Parent = parent
+    local c = Instance.new("UICorner"); c.CornerRadius = UDim.new(0, 6); c.Parent = f
+    local t = Instance.new("TextLabel")
+    t.Size = UDim2.new(1, -120, 0, 25); t.Position = UDim2.new(0, 15, 0, 5)
+    t.BackgroundTransparency = 1; t.Text = text
+    t.TextColor3 = Color3.fromRGB(255, 255, 255); t.TextSize = 16
+    t.Font = Enum.Font.GothamMedium; t.TextXAlignment = Enum.TextXAlignment.Left; t.Parent = f
+    local v = Instance.new("TextLabel")
+    v.Size = UDim2.new(0, 30, 0, 20); v.Position = UDim2.new(1, -110, 0.5, -10)
+    v.BackgroundTransparency = 1; v.Text = tostring(default)
+    v.TextColor3 = Color3.fromRGB(200, 200, 200); v.TextSize = 14
+    v.Font = Enum.Font.Gotham; v.Parent = f
+    local bb = Instance.new("Frame")
+    bb.Size = UDim2.new(0, 70, 0, 4); bb.Position = UDim2.new(1, -75, 0.5, -2)
+    bb.BackgroundColor3 = Color3.fromRGB(60, 60, 60); bb.Parent = f
+    local bbc = Instance.new("UICorner"); bbc.CornerRadius = UDim.new(1, 0); bbc.Parent = bb
+    local fill = Instance.new("Frame")
+    fill.Size = UDim2.new((default - min) / (max - min), 0, 1, 0)
+    fill.BackgroundColor3 = Color3.fromRGB(255, 255, 255); fill.Parent = bb
+    local fc = Instance.new("UICorner"); fc.CornerRadius = UDim.new(1, 0); fc.Parent = fill
+    local function upd(x)
+        local rx = math.clamp((x - bb.AbsolutePosition.X) / bb.AbsoluteSize.X, 0, 1)
+        local val = math.floor(min + (max - min) * rx)
+        fill.Size = UDim2.new(rx, 0, 1, 0)
+        v.Text = tostring(val)
+        if callback then callback(val) end
+    end
+    bb.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 then
+            upd(input.Position.X)
+            local conn
+            conn = UserInputService.InputChanged:Connect(function(i)
+                if i.UserInputType == Enum.UserInputType.MouseMovement then upd(i.Position.X) end
+            end)
+            UserInputService.InputEnded:Connect(function(i)
+                if i.UserInputType == Enum.UserInputType.MouseButton1 and conn then conn:Disconnect() end
+            end)
+        end
+    end)
+end
+
+local page_silent = create_tab("Silent Aim", 1)
+local page_legit  = create_tab("Legit Aim", 2)
+local page_esp    = create_tab("ESP", 3)
+local page_move   = create_tab("Movement", 4)
+local page_visual = create_tab("Visuals", 5)
+local page_rage   = create_tab("Rage 1v1", 6)
+local page_tps    = create_tab("TP+Sniper", 7)
+
+pages["TP+Sniper"].Visible = true
+tab_buttons["TP+Sniper"].TextColor3 = Color3.fromRGB(255, 255, 255)
+tab_buttons["TP+Sniper"].BackgroundColor3 = Color3.fromRGB(40, 40, 40)
+
+-- Pages existantes
+create_toggle(page_silent, "Enable Silent Aim", "Lock instantané (Rival)", false, function(s) CONFIG.silent_aim_enabled = s end)
+create_dropdown(page_silent, "Aim Target", "Partie du corps ciblée", {"Head", "Torso"}, "Head", function(opt)
+    CONFIG.aim_part = (opt == "Torso") and "UpperTorso" or "Head"
+end)
+create_slider(page_silent, "FOV", "Champ de vision", 10, 500, 150, function(v) CONFIG.aim_fov = v end)
+
+create_toggle(page_legit, "Enable Aimbot", "Active l'aimbot légitime", true, function(s) CONFIG.legit_aim_enabled = s end)
+create_dropdown(page_legit, "Aim Target", "Partie du corps ciblée", {"Head", "Torso"}, "Head", function(opt)
+    CONFIG.aim_part = (opt == "Torso") and "UpperTorso" or "Head"
+end)
+create_slider(page_legit, "FOV", "Champ de vision", 10, 500, 150, function(v) CONFIG.aim_fov = v end)
+create_slider(page_legit, "Smoothness", "Vitesse de lock", 1, 10, 5, function(v) CONFIG.legit_aim_smooth = v / 10 end)
+
+create_toggle(page_esp, "Enable ESP", "Affiche les boîtes des joueurs", true, function(s) CONFIG.esp_enabled = s end)
+create_toggle(page_esp, "Tracers / Snaplines", "Affiche une ligne vers les cibles", true, function(s) CONFIG.esp_snaplines = s end)
+create_dropdown(page_esp, "Tracer Color", "Couleur du traceur uniquement", {"Blanc", "Rouge", "Orange", "Noir", "Vert"}, "Blanc", function(opt)
+    CONFIG.esp_tracer_color = color_map[opt] or Color3.fromRGB(255, 255, 255)
+end)
+
+local fly_connection, fly_gyro
+create_toggle(page_move, "Fly", "WASD to move, Space up, Ctrl down", false, function(s)
+    CONFIG.fly_enabled = s
+    local char = LocalPlayer.Character
+    if not char then return end
+    local hrp = char:FindFirstChild("HumanoidRootPart")
+    if not hrp then return end
+    if s then
+        local bg = Instance.new("BodyGyro")
+        bg.P = 9e4; bg.MaxTorque = Vector3.new(9e9, 9e9, 9e9); bg.CFrame = hrp.CFrame; bg.Parent = hrp
+        fly_gyro = bg
+        fly_connection = RunService.RenderStepped:Connect(function()
+            if not char or not char:FindFirstChild("HumanoidRootPart") then return end
+            local h = char.HumanoidRootPart
+            local cam = Workspace.CurrentCamera
+            if CONFIG.fly_spin then h.CFrame = h.CFrame * CFrame.Angles(0, math.rad(50), 0)
+            else h.CFrame = CFrame.new(h.Position, h.Position + cam.CFrame.LookVector) end
+            local md = Vector3.new(0,0,0)
+            if UserInputService:IsKeyDown(Enum.KeyCode.W) then md += cam.CFrame.LookVector end
+            if UserInputService:IsKeyDown(Enum.KeyCode.S) then md -= cam.CFrame.LookVector end
+            if UserInputService:IsKeyDown(Enum.KeyCode.A) then md -= cam.CFrame.RightVector end
+            if UserInputService:IsKeyDown(Enum.KeyCode.D) then md += cam.CFrame.RightVector end
+            if UserInputService:IsKeyDown(Enum.KeyCode.Space) then md += Vector3.new(0,1,0) end
+            if UserInputService:IsKeyDown(Enum.KeyCode.LeftControl) then md -= Vector3.new(0,1,0) end
+            if md.Magnitude > 0 then md = md.Unit * CONFIG.fly_speed end
+            h.Velocity = md
+        end)
+    else
+        if fly_connection then fly_connection:Disconnect() end
+        if fly_gyro then fly_gyro:Destroy() end
+    end
+end)
+create_toggle(page_move, "Fly Spin", "Tourne ultra rapidement en vol", false, function(s) CONFIG.fly_spin = s end)
+create_slider(page_move, "Fly Speed", "Flight velocity", 10, 200, 40, function(v) CONFIG.fly_speed = v end)
+create_toggle(page_move, "Noclip", "Walk through solid objects", false, function(s) CONFIG.noclip_enabled = s end)
+
+RunService.Stepped:Connect(function()
+    if CONFIG.noclip_enabled and LocalPlayer.Character then
+        for _, v in pairs(LocalPlayer.Character:GetDescendants()) do
+            if v:IsA("BasePart") and v.CanCollide then v.CanCollide = false end
+        end
+    end
+end)
+
+local rtx_effects = {}
+local sky_obj
+create_toggle(page_visual, "Force Field Body", "Apply ForceField material to all body parts", false, function(s)
+    local char = LocalPlayer.Character
+    if char then
+        for _, p in pairs(char:GetDescendants()) do
+            if p:IsA("BasePart") then
+                if s then p.Material = Enum.Material.ForceField; p.Color = Color3.fromRGB(0, 255, 255)
+                else p.Material = Enum.Material.Plastic end
+            end
+        end
+    end
+end)
+create_toggle(page_visual, "RTX Shaders", "Bloom, sunset sky and full lighting override", false, function(s)
+    CONFIG.rtx_enabled = s
+    if s then
+        local b = Instance.new("BloomEffect", Lighting); b.Intensity = 1.5; b.Size = 24; table.insert(rtx_effects, b)
+        local c = Instance.new("ColorCorrectionEffect", Lighting); c.Saturation = 0.5; c.Contrast = 0.2; table.insert(rtx_effects, c)
+        local su = Instance.new("SunRaysEffect", Lighting); su.Intensity = 0.15; table.insert(rtx_effects, su)
+    else
+        for _, e in ipairs(rtx_effects) do e:Destroy() end
+        table.clear(rtx_effects)
+    end
+end)
+create_toggle(page_visual, "Custom Sky", "Replace the skybox with a custom theme", false, function(s)
+    CONFIG.custom_sky_enabled = s
+    if s then
+        if not sky_obj then sky_obj = Instance.new("Sky"); sky_obj.Parent = Lighting end
+    else
+        if sky_obj then sky_obj:Destroy(); sky_obj = nil end
+    end
+end)
+local sky_presets = {
+    ["Nuit"] = "rbxassetid://159454299", ["Jour"] = "rbxassetid://159454296",
+    ["Minecraft"] = "rbxassetid://159454293", ["Vert"] = "rbxassetid://159454286",
+    ["Rouge"] = "rbxassetid://159454300", ["Noir"] = "rbxassetid://159454288",
+    ["Orange"] = "rbxassetid://159454299"
+}
+create_dropdown(page_visual, "Sky Theme", "Skybox preset to apply", {"Nuit", "Jour", "Minecraft", "Vert", "Rouge", "Noir", "Orange"}, "Nuit", function(opt)
+    CONFIG.sky_theme = opt
+    if sky_obj then
+        local id = sky_presets[opt] or "rbxassetid://159454299"
+        sky_obj.SkyboxBk = id; sky_obj.SkyboxDn = id; sky_obj.SkyboxFt = id
+        sky_obj.SkyboxLf = id; sky_obj.SkyboxRt = id; sky_obj.SkyboxUp = id
+    end
+end)
+create_toggle(page_visual, "Screen Snow", "Fait tomber des flocons sur l'écran", false, function(s)
+    CONFIG.weather_enabled = s
+    snow_gui.Enabled = s
+    if s then spawn_snowflakes(80) else clear_snowflakes() end
+end)
+create_slider(page_visual, "Snow Intensity", "Quantité de neige", 1, 5, 1, function(v)
+    CONFIG.weather_intensity = v
+    if CONFIG.weather_enabled then clear_snowflakes(); spawn_snowflakes(80 * v) end
+end)
+create_toggle(page_visual, "Material Textures", "Override every game material with a texture pack", false, function(s)
+    CONFIG.material_textures_enabled = s
+    local char = LocalPlayer.Character
+    if char then
+        for _, p in pairs(char:GetDescendants()) do
+            if p:IsA("BasePart") then
+                if s then p.Material = Enum.Material.SmoothPlastic; p.TextureID = "rbxassetid://10961012815"
+                else p.Material = Enum.Material.Plastic; p.TextureID = "" end
+            end
+        end
+    end
+end)
+create_dropdown(page_visual, "Texture Pack", "Theme used for the material override", {"Minecraft", "Playboi", "Icy"}, "Minecraft", function(opt) CONFIG.texture_pack = opt end)
+create_toggle(page_visual, "Custom Crosshair", "Rotating crosshair that replaces your cursor", false, function(s)
+    CONFIG.crosshair_enabled = s
+    UserInputService.MouseIconEnabled = not s
+end)
+
+-- RAGE PAGE
+create_toggle(page_rage, "Enable Rage 1v1", "TP dos + spam f/q + cam dos", false, function(s)
+    CONFIG.rage_enabled = s
+    if not s then rage_target = nil; rage_spam_running = false end
+end)
+create_dropdown(page_rage, "Target Mode", "Qui viser", {"Nearest", "Lowest Health"}, "Nearest", function(opt) CONFIG.rage_target_mode = opt end)
+create_slider(page_rage, "Follow Distance", "Distance derriere la cible (studs)", 1, 15, 2, function(v) CONFIG.rage_distance = v end)
+create_slider(page_rage, "Spam Delay (x0.01s)", "Delai entre f et q", 1, 50, 5, function(v) CONFIG.rage_spam_delay = v / 100 end)
+create_toggle(page_rage, "Spam f + q", "Spam quick melee f et slot q", true, function(s) CONFIG.rage_spam_keys = s end)
+create_toggle(page_rage, "Auto Reacquire", "Reprend une nouvelle cible si la cible meurt", true, function(s) CONFIG.rage_auto_reacquire = s end)
+create_toggle(page_rage, "Self Face Target", "Oriente ton perso vers la cible", true, function(s) CONFIG.rage_self_face = s end)
+create_toggle(page_rage, "Camera Lock Dos", "Verrouille la camera sur le dos de la cible", true, function(s) CONFIG.rage_camera_lock = s end)
+create_slider(page_rage, "Camera Height", "Hauteur camera au-dessus du HRP", 1, 10, 4, function(v) CONFIG.rage_cam_height = v end)
+create_slider(page_rage, "Camera Back", "Distance camera derriere la cible", 2, 20, 8, function(v) CONFIG.rage_cam_back = v end)
+
+-- TP+SNIPER PAGE
+create_toggle(page_tps, "Enable TP+Sniper", "Active TP aerien + sniper auto", false, function(s)
+    CONFIG.tps_enabled = s
+    if s then
+        tps_schedule_spawn()
+    else
+        tps_target = nil
+        tps_remove_anti_grav()
+    end
+end)
+create_toggle(page_tps, "TP On Spawn", "TP en l'air des que tu spawn", true, function(s) CONFIG.tps_tp_on_spawn = s end)
+create_toggle(page_tps, "Auto Max Height", "Detecte le plafond et TP collé en dessous", true, function(s) CONFIG.tps_auto_max_height = s end)
+create_slider(page_tps, "Fallback Height", "Hauteur si aucun plafond detecte", 50, 1000, 250, function(v) CONFIG.tps_fallback_height = v end)
+create_slider(page_tps, "Ceiling Offset", "Marge sous le plafond", 1, 30, 5, function(v) CONFIG.tps_ceiling_offset = v end)
+create_slider(page_tps, "Air Radius", "Rayon horizontal autour du centre", 50, 1000, 200, function(v) CONFIG.tps_air_radius = v end)
+create_toggle(page_tps, "Hold Air", "Maintient en l'air (anti-grav)", true, function(s)
+    CONFIG.tps_hold_air = s
+    if not s then tps_remove_anti_grav() end
+end)
+create_toggle(page_tps, "Auto Equip Sniper", "Equipe automatiquement le sniper", true, function(s) CONFIG.tps_auto_equip = s end)
+create_toggle(page_tps, "Auto Shoot", "Tire automatiquement des que la tete est alignee", true, function(s) CONFIG.tps_auto_shoot = s end)
+create_slider(page_tps, "Shoot Delay (x0.01s)", "Delai entre chaque tir", 1, 100, 15, function(v) CONFIG.tps_shoot_delay = v / 100 end)
+create_slider(page_tps, "Aim FOV", "Champ de detection sniper (pixels)", 50, 2000, 800, function(v) CONFIG.tps_aim_fov = v end)
+create_dropdown(page_tps, "Target Mode", "Qui viser", {"Nearest", "Lowest Health"}, "Nearest", function(opt) CONFIG.tps_target_mode = opt end)
+create_toggle(page_tps, "Movement Predict", "Compense le mouvement de la cible", true, function(s) CONFIG.tps_predict = s end)
+create_slider(page_tps, "Predict Lead (x0.01s)", "Temps d'avance sur le mouvement", 1, 50, 10, function(v) CONFIG.tps_predict_lead = v / 100 end)
+
+-- MOTEUR
+local esp_pool = {}
+local fov_circle
+local silent_aim_active = false
+local legit_aim_active = false
+local locked_target = nil
+local crosshair_lines = {}
+local crosshair_borders = {}
+
+if HAS_DRAWING then
+    fov_circle = Drawing.new("Circle")
+    fov_circle.Thickness = 1; fov_circle.Color = Color3.fromRGB(255, 255, 255); fov_circle.Filled = false; fov_circle.Transparency = 0.5
+    for i = 1, 4 do
+        local b = Drawing.new("Line"); b.Thickness = 4; b.Color = Color3.fromRGB(0, 0, 0); b.Visible = false; table.insert(crosshair_borders, b)
+        local l = Drawing.new("Line"); l.Thickness = 2; l.Color = Color3.fromRGB(255, 255, 255); l.Visible = false; table.insert(crosshair_lines, l)
+    end
+end
+
+local function is_valid_target(p)
+    if p == LocalPlayer then return false end
+    local c = p.Character
+    if not c then return false end
+    local hum = c:FindFirstChildOfClass("Humanoid")
+    if not hum or hum.Health <= 0 then return false end
+    local hrp = c:FindFirstChild("HumanoidRootPart")
+    if not hrp or hrp.Position.Magnitude < 5 then return false end
+    if p.Team and LocalPlayer.Team then
+        if p.Team == LocalPlayer.Team then return false end
+    end
+    return true
+end
+
+local function create_esp_ui(p)
+    if not HAS_DRAWING then return nil end
+    local o = {}
+    o.box = Drawing.new("Square"); o.box.Thickness = 1; o.box.Color = CONFIG.esp_box_color; o.box.Filled = CONFIG.esp_fill; o.box.Transparency = 0.2
+    o.outline = Drawing.new("Square"); o.outline.Thickness = 1.5; o.outline.Color = CONFIG.esp_box_color; o.outline.Filled = false
+    o.name = Drawing.new("Text"); o.name.Size = 14; o.name.Center = true; o.name.Outline = true; o.name.Color = CONFIG.esp_box_color
+    o.dist = Drawing.new("Text"); o.dist.Size = 12; o.dist.Center = true; o.dist.Outline = true; o.dist.Color = CONFIG.esp_box_color
+    o.health_bg = Drawing.new("Square"); o.health_bg.Thickness = 1; o.health_bg.Color = Color3.fromRGB(0, 0, 0); o.health_bg.Filled = true
+    o.health_fg = Drawing.new("Square"); o.health_fg.Thickness = 1; o.health_fg.Filled = true
+    o.snapline = Drawing.new("Line"); o.snapline.Thickness = 1; o.snapline.Color = CONFIG.esp_tracer_color; o.snapline.Transparency = 0.5
+    esp_pool[p] = o
+    return o
+end
+
+local function get_bounding_box(c)
+    local cam = Workspace.CurrentCamera
+    local head = c:FindFirstChild("Head")
+    local hrp = c:FindFirstChild("HumanoidRootPart")
+    if not head or not hrp then return nil end
+    local hp = cam:WorldToViewportPoint(head.Position + Vector3.new(0, 1.5, 0))
+    local fp = cam:WorldToViewportPoint(hrp.Position - Vector3.new(0, 2.5, 0))
+    if hp.Z <= 0 or fp.Z <= 0 then return nil end
+    local ty, by = hp.Y, fp.Y
+    if ty > by then ty, by = by, ty end
+    local h = by - ty
+    if h < 10 then return nil end
+    local w = h * 0.65
+    local cx = (hp.X + fp.X) / 2
+    return { x = cx - (w / 2), y = ty, w = w, h = h }
+end
+
+local function find_new_target()
+    local cam = Workspace.CurrentCamera
+    local center = Vector2.new(cam.ViewportSize.X / 2, cam.ViewportSize.Y / 2)
+    local closest, min_dist = nil, CONFIG.aim_fov
+    for _, p in ipairs(Players:GetPlayers()) do
+        if is_valid_target(p) then
+            local part = p.Character:FindFirstChild(CONFIG.aim_part)
+            if part then
+                local pos, on = cam:WorldToViewportPoint(part.Position)
+                if pos.Z > 0 and on then
+                    local d = (Vector2.new(pos.X, pos.Y) - center).Magnitude
+                    if d < min_dist then min_dist = d; closest = p end
+                end
+            end
+        end
+    end
+    return closest
+end
+
+-- RAGE ENGINE
+local rage_target = nil
+local rage_spam_running = false
+local rage_spam_thread = nil
+local rage_last_tp_pos = nil
+
+local function rage_get_target()
+    local best, best_score = nil, math.huge
+    local my_char = LocalPlayer.Character
+    if not my_char then return nil end
+    local my_hrp = my_char:FindFirstChild("HumanoidRootPart")
+    if not my_hrp then return nil end
+    local my_pos = my_hrp.Position
+    for _, p in ipairs(Players:GetPlayers()) do
+        if is_valid_target(p) then
+            local hrp = p.Character:FindFirstChild("HumanoidRootPart")
+            local hum = p.Character:FindFirstChildOfClass("Humanoid")
+            if hrp and hum then
+                local score = (CONFIG.rage_target_mode == "Lowest Health") and hum.Health or (my_pos - hrp.Position).Magnitude
+                if score < best_score then best_score = score; best = p end
+            end
+        end
+    end
+    return best
+end
+
+local function rage_teleport_behind(target)
+    if not target or not target.Character then return end
+    local my_char = LocalPlayer.Character
+    if not my_char then return end
+    local my_hrp = my_char:FindFirstChild("HumanoidRootPart")
+    local my_hum = my_char:FindFirstChildOfClass("Humanoid")
+    local t_hrp = target.Character:FindFirstChild("HumanoidRootPart")
+    if not my_hrp or not t_hrp or not my_hum or my_hum.Health <= 0 then return end
+    local t_cf = t_hrp.CFrame
+    local behind = t_cf.Position - t_cf.LookVector * CONFIG.rage_distance + Vector3.new(0, CONFIG.rage_height_offset, 0)
+    if rage_last_tp_pos and (rage_last_tp_pos - behind).Magnitude < CONFIG.rage_tp_threshold then
+        if CONFIG.rage_self_face then
+            my_hrp.CFrame = CFrame.lookAt(my_hrp.Position, Vector3.new(t_cf.Position.X, my_hrp.Position.Y, t_cf.Position.Z))
+        end
+        return
+    end
+    local look_at = Vector3.new(t_cf.Position.X, behind.Y, t_cf.Position.Z)
+    my_hrp.CFrame = CFrame.lookAt(behind, look_at)
+    my_hrp.Velocity = Vector3.zero
+    rage_last_tp_pos = behind
+end
+
+local function rage_update_camera(target)
+    if not CONFIG.rage_camera_lock or not target or not target.Character then return end
+    local cam = Workspace.CurrentCamera
+    if not cam then return end
+    local t_hrp = target.Character:FindFirstChild("HumanoidRootPart")
+    if not t_hrp then return end
+    local t_cf = t_hrp.CFrame
+    local cam_pos = t_cf.Position - t_cf.LookVector * CONFIG.rage_cam_back + Vector3.new(0, CONFIG.rage_cam_height, 0)
+    local look_target = t_cf.Position + Vector3.new(0, 1.5, 0)
+    cam.CFrame = CFrame.lookAt(cam_pos, look_target)
+end
+
+local function rage_spam_loop()
+    while rage_spam_running do
+        if CONFIG.rage_spam_keys then
+            pcall(function() VirtualUser:ButtonDown(Enum.KeyCode.F) end)
+            pcall(function() ContextActionService:FireAction(LocalPlayer, "f") end)
+            task.wait(0.03)
+            pcall(function() VirtualUser:ButtonUp(Enum.KeyCode.F) end)
+            task.wait(CONFIG.rage_spam_delay)
+            pcall(function() VirtualUser:ButtonDown(Enum.KeyCode.Q) end)
+            pcall(function() ContextActionService:FireAction(LocalPlayer, "q") end)
+            task.wait(0.03)
+            pcall(function() VirtualUser:ButtonUp(Enum.KeyCode.Q) end)
+            task.wait(CONFIG.rage_spam_delay)
+        else
+            task.wait(CONFIG.rage_spam_delay)
+        end
+    end
+end
+
+local function rage_start_spam()
+    if rage_spam_running then return end
+    rage_spam_running = true
+    rage_spam_thread = task.spawn(rage_spam_loop)
+end
+
+local function rage_stop_spam()
+    rage_spam_running = false
+    if rage_spam_thread then task.cancel(rage_spam_thread); rage_spam_thread = nil end
+    pcall(function() VirtualUser:ButtonUp(Enum.KeyCode.F) end)
+    pcall(function() VirtualUser:ButtonUp(Enum.KeyCode.Q) end)
+end
+
+local function rage_is_me_dead()
+    local char = LocalPlayer.Character
+    if not char then return true end
+    local hum = char:FindFirstChildOfClass("Humanoid")
+    if not hum or hum.Health <= 0 then return true end
+    return false
+end
+
+local function rage_tick()
+    if not CONFIG.rage_enabled then
+        if rage_spam_running then rage_stop_spam() end
+        rage_target = nil; rage_last_tp_pos = nil
+        return
+    end
+    if rage_is_me_dead() then
+        if rage_spam_running then rage_stop_spam() end
+        rage_target = nil; rage_last_tp_pos = nil
+        return
+    end
+    if not rage_target or not is_valid_target(rage_target) then
+        if CONFIG.rage_auto_reacquire then rage_target = rage_get_target()
+        else rage_target = nil end
+    end
+    if rage_target then
+        local t_hrp = rage_target.Character and rage_target.Character:FindFirstChild("HumanoidRootPart")
+        if t_hrp then
+            rage_teleport_behind(rage_target)
+            if CONFIG.rage_camera_lock then rage_update_camera(rage_target) end
+            if CONFIG.rage_spam_keys and not rage_spam_running then rage_start_spam() end
+        else rage_target = nil end
+    else
+        if rage_spam_running then rage_stop_spam() end
+    end
+end
+
+-- ==========================================
+-- TP+SNIPER ENGINE
+-- ==========================================
+local tps_target = nil
+local tps_last_shot = 0
+local tps_current_air_pos = nil
+local tps_anti_grav = nil
+local tps_spawn_connection = nil
+
+-- DETECTION DU PLAFOND: raycast vers le haut depuis la position actuelle
+local function tps_detect_ceiling()
+    local char = LocalPlayer.Character
+    if not char then return nil end
+    local hrp = char:FindFirstChild("HumanoidRootPart")
+    if not hrp then return nil end
+
+    local origin = hrp.Position
+    local direction = Vector3.new(0, CONFIG.tps_max_ray_dist, 0)
+
+    local params = RaycastParams.new()
+    params.FilterType = Enum.RaycastFilterType.Exclude
+    params.FilterDescendantsInstances = {char}
+    params.IgnoreWater = true
+
+    local result = Workspace:Raycast(origin, direction, params)
+    if result then
+        return result.Position.Y - CONFIG.tps_ceiling_offset
+    end
+    return nil
+end
+
+-- Point aerien: base + rayon aleatoire, hauteur = plafond detecte ou fallback
+local function tps_get_air_position()
+    local base = CONFIG.tps_air_center
+    if base.Magnitude < 1 then
+        local char = LocalPlayer.Character
+        if char and char:FindFirstChild("HumanoidRootPart") then
+            base = char.HumanoidRootPart.Position
+        else
+            base = Vector3.new(0, 0, 0)
+        end
+    end
+    local angle = math.random() * math.pi * 2
+    local radius = math.random() * CONFIG.tps_air_radius
+
+    local y
+    if CONFIG.tps_auto_max_height then
+        local ceiling_y = tps_detect_ceiling()
+        if ceiling_y then
+            y = ceiling_y
+        else
+            y = base.Y + CONFIG.tps_fallback_height
+        end
+    else
+        y = base.Y + CONFIG.tps_fallback_height
+    end
+
+    return Vector3.new(
+        base.X + math.cos(angle) * radius,
+        y,
+        base.Z + math.sin(angle) * radius
+    )
+end
+
+local function tps_remove_anti_grav()
+    local char = LocalPlayer.Character
+    if not char then return end
+    local hrp = char:FindFirstChild("HumanoidRootPart")
+    if hrp then
+        local bp = hrp:FindFirstChild("TPS_AntiGrav")
+        if bp then bp:Destroy() end
+        local bg = hrp:FindFirstChild("TPS_Gyro")
+        if bg then bg:Destroy() end
+    end
+    tps_anti_grav = nil
+    tps_current_air_pos = nil
+end
+
+local function tps_teleport_air()
+    local char = LocalPlayer.Character
+    if not char then return end
+    local hrp = char:FindFirstChild("HumanoidRootPart")
+    local hum = char:FindFirstChildOfClass("Humanoid")
+    if not hrp or not hum or hum.Health <= 0 then return end
+
+    local pos = tps_get_air_position()
+    tps_current_air_pos = pos
+
+    pcall(function() hum:ChangeState(Enum.HumanoidStateType.Physics) end)
+    hrp.CFrame = CFrame.new(pos)
+    hrp.Velocity = Vector3.zero
+
+    local existing = hrp:FindFirstChild("TPS_AntiGrav")
+    if existing then existing:Destroy() end
+    if CONFIG.tps_hold_air then
+        local bp = Instance.new("BodyPosition")
+        bp.Name = "TPS_AntiGrav"
+        bp.MaxForce = Vector3.new(1e6, 1e6, 1e6)
+        bp.Position = pos
+        bp.P = 100000
+        bp.D = 1000
+        bp.Parent = hrp
+        tps_anti_grav = bp
+    end
+
+    local bg_existing = hrp:FindFirstChild("TPS_Gyro")
+    if bg_existing then bg_existing:Destroy() end
+    local bg = Instance.new("BodyGyro")
+    bg.Name = "TPS_Gyro"
+    bg.MaxTorque = Vector3.new(1e5, 1e5, 1e5)
+    bg.CFrame = CFrame.new(pos)
+    bg.P = 50000
+    bg.D = 1000
+    bg.Parent = hrp
+
+    print("[TP+Sniper] TP vers", tostring(pos), "ceiling:", tostring(CONFIG.tps_auto_max_height))
+end
+
+local function tps_find_sniper()
+    local char = LocalPlayer.Character
+    if not char then return nil end
+    local function is_sniper(tool)
+        local name = tool.Name:lower()
+        for _, kw in ipairs(CONFIG.tps_sniper_keywords) do
+            if name:find(kw) then return true end
+        end
+        return false
+    end
+    for _, tool in ipairs(char:GetChildren()) do
+        if tool:IsA("Tool") and is_sniper(tool) then return tool end
+    end
+    local bp = char:FindFirstChild("Backpack")
+    if bp then
+        for _, tool in ipairs(bp:GetChildren()) do
+            if tool:IsA("Tool") and is_sniper(tool) then return tool end
+        end
+    end
+    return nil
+end
+
+local function tps_equip_sniper()
+    local char = LocalPlayer.Character
+    if not char then return nil end
+    local hum = char:FindFirstChildOfClass("Humanoid")
+    if not hum then return nil end
+    local sniper = tps_find_sniper()
+    if sniper then
+        if sniper.Parent == char then return sniper end
+        pcall(function() hum:EquipTool(sniper) end)
+        return sniper
+    end
+    return nil
+end
+
+local function tps_find_target()
+    local cam = Workspace.CurrentCamera
+    if not cam then return nil end
+    local center = Vector2.new(cam.ViewportSize.X / 2, cam.ViewportSize.Y / 2)
+    local best, best_score = nil, math.huge
+    local my_char = LocalPlayer.Character
+    if not my_char then return nil end
+
+    for _, p in ipairs(Players:GetPlayers()) do
+        if is_valid_target(p) then
+            local head = p.Character:FindFirstChild("Head")
+            local hum = p.Character:FindFirstChildOfClass("Humanoid")
+            if head and hum then
+                local head_pos = head.Position
+                if CONFIG.tps_predict and head.AssemblyLinearVelocity.Magnitude > 0.5 then
+                    head_pos = head_pos + head.AssemblyLinearVelocity * CONFIG.tps_predict_lead
+                end
+                head_pos = head_pos + CONFIG.tps_head_offset
+                local screen_pos, on = cam:WorldToViewportPoint(head_pos)
+                if screen_pos.Z > 0 and on then
+                    local dist = (Vector2.new(screen_pos.X, screen_pos.Y) - center).Magnitude
+                    if dist <= CONFIG.tps_aim_fov then
+                        local score = (CONFIG.tps_target_mode == "Lowest Health") and hum.Health or dist
+                        if score < best_score then
+                            best_score = score
+                            best = {player = p, head_pos = head_pos, screen_pos = Vector2.new(screen_pos.X, screen_pos.Y)}
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return best
+end
+
+local function tps_shoot()
+    pcall(function()
+        VirtualUser:ButtonDown(Enum.UserInputType.MouseButton1)
+        task.wait(0.02)
+        VirtualUser:ButtonUp(Enum.UserInputType.MouseButton1)
+    end)
+    pcall(function() mouse1click() end)
+    pcall(function() mouse1press(); task.wait(0.02); mouse1release() end)
+end
+
+local function tps_tick()
+    if not CONFIG.tps_enabled then
+        tps_target = nil
+        return
+    end
+    local char = LocalPlayer.Character
+    if not char then return end
+    local hum = char:FindFirstChildOfClass("Humanoid")
+    if not hum or hum.Health <= 0 then return end
+
+    if CONFIG.tps_hold_air and tps_current_air_pos then
+        local hrp = char:FindFirstChild("HumanoidRootPart")
+        if hrp and (hrp.Position - tps_current_air_pos).Magnitude > 50 then
+            tps_teleport_air()
+        end
+    end
+
+    if CONFIG.tps_auto_equip then tps_equip_sniper() end
+
+    tps_target = tps_find_target()
+
+    if tps_target and CONFIG.tps_auto_shoot then
+        local now = tick()
+        if now - tps_last_shot >= CONFIG.tps_shoot_delay then
+            tps_last_shot = now
+            local cam = Workspace.CurrentCamera
+            if cam then cam.CFrame = CFrame.lookAt(cam.CFrame.Position, tps_target.head_pos) end
+            tps_shoot()
+        end
+    end
+end
+
+function tps_schedule_spawn()
+    if tps_spawn_connection then tps_spawn_connection:Disconnect() end
+    tps_spawn_connection = LocalPlayer.CharacterAdded:Connect(function(char)
+        task.wait(1.5)
+        if CONFIG.tps_enabled and CONFIG.tps_tp_on_spawn then
+            local hrp = char:WaitForChild("HumanoidRootPart", 5)
+            if hrp then
+                local hum = char:FindFirstChildOfClass("Humanoid")
+                if hum then pcall(function() hum:ChangeState(Enum.HumanoidStateType.Physics) end) end
+                tps_teleport_air()
+            end
+        end
+    end)
+    if LocalPlayer.Character and CONFIG.tps_tp_on_spawn then
+        task.wait(0.5)
+        tps_teleport_air()
+    end
+end
+
+UserInputService.InputBegan:Connect(function(input, gpe)
+    if gpe then return end
+    if input.UserInputType == CONFIG.aim_key then
+        silent_aim_active = true; legit_aim_active = true; locked_target = nil
+    end
+end)
+UserInputService.InputEnded:Connect(function(input)
+    if input.UserInputType == CONFIG.aim_key then
+        silent_aim_active = false; legit_aim_active = false; locked_target = nil
+    end
+end)
+
+RunService:BindToRenderStep("RageCamLock", Enum.RenderPriority.Camera.Value + 1, function(dt)
+    local cam = Workspace.CurrentCamera
+    if not cam then return end
+    rage_tick()
+    if CONFIG.rage_enabled and CONFIG.rage_camera_lock and rage_target and rage_target.Character then
+        local t_hrp = rage_target.Character:FindFirstChild("HumanoidRootPart")
+        if t_hrp then
+            local t_cf = t_hrp.CFrame
+            local cam_pos = t_cf.Position - t_cf.LookVector * CONFIG.rage_cam_back + Vector3.new(0, CONFIG.rage_cam_height, 0)
+            local look_target = t_cf.Position + Vector3.new(0, 1.5, 0)
+            cam.CFrame = CFrame.lookAt(cam_pos, look_target)
+        end
+    end
+end)
+
+RunService.RenderStepped:Connect(function(dt)
+    local cam = Workspace.CurrentCamera
+    if not cam then return end
+    tps_tick()
+
+    if CONFIG.weather_enabled then
+        for i = #snowflakes, 1, -1 do
+            local f = snowflakes[i]
+            local p = f.obj.Position
+            local ny = p.Y.Scale + f.speed
+            local nx = p.X.Scale + f.drift + (math.sin(tick() * 2 + f.sway) * 0.001)
+            if ny > 1.1 then ny = -0.1; nx = math.random() end
+            if nx > 1.05 then nx = -0.05 elseif nx < -0.05 then nx = 1.05 end
+            f.obj.Position = UDim2.new(nx, 0, ny, 0)
+        end
+    end
+
+    if CONFIG.crosshair_enabled then
+        local mp = UserInputService:GetMouseLocation()
+        local ang = tick() * CONFIG.crosshair_speed
+        for i, l in ipairs(crosshair_lines) do
+            local off = (i - 1) * math.pi / 2 + ang
+            local x1 = mp.X + math.cos(off) * 5
+            local y1 = mp.Y + math.sin(off) * 5
+            local x2 = mp.X + math.cos(off) * 10
+            local y2 = mp.Y + math.sin(off) * 10
+            local bo = crosshair_borders[i]
+            if bo then bo.From = Vector2.new(x1, y1); bo.To = Vector2.new(x2, y2); bo.Visible = true end
+            l.From = Vector2.new(x1, y1); l.To = Vector2.new(x2, y2); l.Visible = true
+        end
+    else
+        for _, l in ipairs(crosshair_lines) do l.Visible = false end
+        for _, b in ipairs(crosshair_borders) do b.Visible = false end
+    end
+
+    if HAS_DRAWING and fov_circle then
+        fov_circle.Position = Vector2.new(cam.ViewportSize.X / 2, cam.ViewportSize.Y / 2)
+        fov_circle.Radius = CONFIG.aim_fov
+        fov_circle.Visible = CONFIG.silent_aim_enabled or CONFIG.legit_aim_enabled
+    end
+
+    if CONFIG.silent_aim_enabled and silent_aim_active then
+        if not locked_target or not is_valid_target(locked_target) then locked_target = find_new_target() end
+        if locked_target then
+            local part = locked_target.Character:FindFirstChild(CONFIG.aim_part)
+            if part then cam.CFrame = CFrame.new(cam.CFrame.Position, part.Position) end
+        end
+    end
+
+    if CONFIG.legit_aim_enabled and legit_aim_active and not CONFIG.silent_aim_enabled then
+        if not locked_target or not is_valid_target(locked_target) then locked_target = find_new_target() end
+        if locked_target then
+            local part = locked_target.Character:FindFirstChild(CONFIG.aim_part)
+            if part then
+                local sp, on = cam:WorldToViewportPoint(part.Position)
+                if on then
+                    local cx = cam.ViewportSize.X / 2
+                    local cy = cam.ViewportSize.Y / 2
+                    local dx = sp.X - cx
+                    local dy = sp.Y - cy
+                    mousemoverel(dx * CONFIG.legit_aim_smooth, dy * CONFIG.legit_aim_smooth)
+                    local char = LocalPlayer.Character
+                    if char and char:FindFirstChild("HumanoidRootPart") then
+                        local hrp = char.HumanoidRootPart
+                        hrp.CFrame = CFrame.lookAt(hrp.Position, Vector3.new(part.Position.X, hrp.Position.Y, part.Position.Z))
+                    end
+                end
+            end
+        end
+    end
+
+    for _, p in ipairs(Players:GetPlayers()) do
+        if is_valid_target(p) and p.Character and CONFIG.esp_enabled then
+            local o = esp_pool[p]
+            if not o then o = create_esp_ui(p) end
+            if o then
+                local c = p.Character
+                local hrp = c:FindFirstChild("HumanoidRootPart")
+                local hum = c:FindFirstChildOfClass("Humanoid")
+                local dist = (cam.CFrame.Position - hrp.Position).Magnitude
+                local box = get_bounding_box(c)
+                o.box.Color = CONFIG.esp_box_color
+                o.outline.Color = CONFIG.esp_box_color
+                o.name.Color = CONFIG.esp_box_color
+                o.dist.Color = CONFIG.esp_box_color
+                o.snapline.Color = CONFIG.esp_tracer_color
+                if box and dist <= CONFIG.max_dist then
+                    o.box.Position = Vector2.new(box.x, box.y); o.box.Size = Vector2.new(box.w, box.h); o.box.Visible = true
+                    o.outline.Position = Vector2.new(box.x - 1, box.y - 1); o.outline.Size = Vector2.new(box.w + 2, box.h + 2); o.outline.Visible = true
+                    o.name.Position = Vector2.new(box.x + box.w/2, box.y - 18); o.name.Text = p.Name; o.name.Visible = CONFIG.esp_show_name
+                    o.dist.Position = Vector2.new(box.x + box.w/2, box.y + box.h + 2); o.dist.Text = "[" .. math.floor(dist) .. "m]"; o.dist.Visible = CONFIG.esp_show_dist
+                    if CONFIG.esp_show_health and hum then
+                        local hr = hum.Health / hum.MaxHealth
+                        o.health_bg.Position = Vector2.new(box.x - 6, box.y); o.health_bg.Size = Vector2.new(3, box.h); o.health_bg.Visible = true
+                        o.health_fg.Position = Vector2.new(box.x - 5.5, box.y + box.h * (1 - hr)); o.health_fg.Size = Vector2.new(2, box.h * hr)
+                        o.health_fg.Color = hr > 0.5 and Color3.fromRGB(0,255,0) or hr > 0.25 and Color3.fromRGB(255,255,0) or Color3.fromRGB(255,0,0)
+                        o.health_fg.Visible = true
+                    else o.health_bg.Visible = false; o.health_fg.Visible = false end
+                    if o.snapline then
+                        if CONFIG.esp_snaplines then
+                            o.snapline.From = Vector2.new(cam.ViewportSize.X / 2, cam.ViewportSize.Y)
+                            o.snapline.To = Vector2.new(box.x + box.w/2, box.y + box.h/2)
+                            o.snapline.Visible = true
+                        else o.snapline.Visible = false end
+                    end
+                else
+                    o.box.Visible = false; o.outline.Visible = false; o.name.Visible = false; o.dist.Visible = false
+                    o.health_bg.Visible = false; o.health_fg.Visible = false
+                    if o.snapline then o.snapline.Visible = false end
+                end
+            end
+        else
+            local o = esp_pool[p]
+            if o then
+                o.box.Visible = false; o.outline.Visible = false; o.name.Visible = false; o.dist.Visible = false
+                o.health_bg.Visible = false; o.health_fg.Visible = false
+                if o.snapline then o.snapline.Visible = false end
+            end
+        end
+    end
+end)
